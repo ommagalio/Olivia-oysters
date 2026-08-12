@@ -1,0 +1,342 @@
+#This data file implements Factor Analysis to determine underlying factors that will help to better understand the data 
+#collected. It uses the Python FactorAnalyzer module. There are two main actions the user must take in order for this 
+#file to be used, and they're marked by (!). First, the user needs to paste the data file path below. Then, the user must 
+#decide if they'd like to focus on a specific river, in which case they should put the name of this river in the blank space 
+#next to "body_of_water". Now, once this is done, the code can be run. It will begin with ensuring the data is ready to be 
+#analyzed, by narrowing down columns and making the necessary adjustments for the data collection method. Then, it will run a 
+#factor analysis to extract factors, before running another factor analysis that includes rotation. Finally, if necessary, some 
+#less relevant variables will be dropped. Please see the README file for a more detailed description of all the code and the math 
+#behind it, including how to interpret the values that will be printed.
+
+
+
+#---------------STEP 1: Import modules and data and select only the samples and variables you are interested in analyzing-------------
+
+
+
+#IMPORT NECESSARY LIBRARIES AND MODULES
+#These libraries and modules are widely available for those using Python, provided you download the necessary packages (as outlined
+#in the README file). 
+import pandas as pd
+import numpy as np
+from sklearn.preprocessing import StandardScaler
+from factor_analyzer import FactorAnalyzer, calculate_bartlett_sphericity, calculate_kmo
+import matplotlib.pyplot as plt
+import seaborn as sns
+
+
+#IMPORT DATA FILE
+#Paste file path below, immediately following r (!)
+data_file_path = r
+data_file = pd.read_csv(data_file_path, low_memory=False)
+
+
+#CHOOSE SPECIFIC RIVER vs ENTIRE CHES BAY
+#Right now, the code is set to look at the data for the entire Chesapeake Bay. If this is what you'd like to do, no change is needed.
+#If you are interested in only analyzing data from a specific river, paste the name of this river between ' ' below. 
+body_of_water = 'York River'                             #Keep 'Chesapeake Bay', or paste the name of a specific river between ' ' (!)
+if body_of_water != 'Chesapeake Bay':
+    data_file = data_file.loc[data_file['River_name'] == body_of_water]     #Trims off the data from the other rivers
+else:                                           
+    pass                                                                    #Otherwise, data is unchanged 
+
+
+#CLEAN DATA
+#Remove unnecessary columns, including sample characteristics and additional variables we aren't looking at here
+data_file_columns = (                       #Column headers:
+    list(data_file.columns[0:1]) +          #Object ID        
+    list(data_file.columns[2:3]) +          #Station name 
+    list(data_file.columns[4:8]) +          #Longitude and latitude, sample ID, date
+    list(data_file.columns[11:15]) +        #Depth, sample category, and bottom type
+    list(data_file.columns[19:23]) +        #Additional variables ()
+    list(data_file.columns[24:])            #Size variables 
+)
+data_file = data_file.drop(data_file_columns, axis=1)
+
+
+
+#---------------------STEP 2: Weigh and adjust the data, to account for disproportionate sampling and subsampling----------------------
+
+
+
+#CALCULATE WEIGHTS
+#Group by Year and Station ID, sum tows, calculate weighting factors (aka weights)
+tow_count = data_file.groupby(['Year', 'Station_ID']).size().reset_index(name='Tow Count')  #Counts number of tows for a stratum
+total_tows_year = data_file.groupby(['Year']).size().reset_index(name='Total Tows/Year')    #Counts total number of tows for that year
+weighting_factors = pd.merge(tow_count, total_tows_year, on=['Year'], how='left')           #Merge these two counts into one DataFrame
+weighting_factors['Weight'] = weighting_factors['Tow Count'] / weighting_factors['Total Tows/Year'] #Weighting factor formula
+
+
+#ADJUST AND WEIGH DATA
+#Merge data and weighting factors DataFrames
+weighted_data = pd.merge(                        
+        data_file, weighting_factors, 
+        on=['Year', 'Station_ID'], 
+        how='left')
+
+#Multiply each value by its associated subsampling factor and weight 
+weighted_data['Brown Shell'] = weighted_data['Brown_shell_volume'] * weighted_data['Subsample_Factor'] * weighted_data['Weight']
+weighted_data['Black Shell'] = weighted_data['Black_shell_volume'] * weighted_data['Subsample_Factor'] * weighted_data['Weight']
+weighted_data['Drill Box'] = weighted_data['DBox'] * weighted_data['Subsample_Factor'] * weighted_data['Weight']
+weighted_data['New Box'] = weighted_data['NBox'] * weighted_data['Subsample_Factor'] * weighted_data['Weight']
+weighted_data['Old Box'] = weighted_data['OBox'] * weighted_data['Subsample_Factor'] * weighted_data['Weight']
+weighted_data['Spat Box'] = weighted_data['SBox'] * weighted_data['Subsample_Factor'] * weighted_data['Weight']
+
+#Remove nonadjusted and unweighed data columns, as well as columns with tow counts and weights 
+columns_to_remove = list(weighted_data.columns[2:9]) + list(weighted_data.columns[10:13])
+weighted_data = weighted_data.drop(columns_to_remove, axis=1)
+weighted_data = weighted_data.dropna()                                  #Drop NaN values (values that aren't numbers)
+
+
+
+#--------------------STEP 3: Run a preliminary Factor Analysis and decide number of factors to use in the next run--------------------
+
+
+
+#TESTS
+#First, clean up data and scale variables, to avoid errors with matrix calculations
+data = weighted_data.drop(weighted_data.columns[0:3], axis=1)          #Drop columns with river, station ID, and year (not needed here)
+
+scaler = StandardScaler()                                              #Standardize variables (necessary for tests and FA)
+data_scaled = pd.DataFrame(
+    scaler.fit_transform(data),
+    columns=data.columns
+)
+
+#Bartlett's Test of Sphericity: tests whether variables are sufficiently correlated for EFA, p-value should be <0.05
+chi_sq, p = calculate_bartlett_sphericity(data_scaled)
+
+#Kaiser-Meyer-Olkin (KMO) test: measures sampling adequacy, output should be >0.6
+kmo_all, kmo_model = calculate_kmo(data_scaled)
+
+print(f'Chi-square: {chi_sq}, P-value: {p}, KMO: {kmo_model}')
+
+#Check to see that both requirements are met (if they are not met, an error message will show, and the rest of the code won't run)
+if p <= 0.05 and kmo_model >= 0.6:
+    print('Factor analysis is an appropriate method to use on this dataset.')
+else:
+    raise ValueError("Factor analysis assumptions not satisfied. Factor analysis is NOT an appropriate method to use on this dataset.")
+
+#FACTOR EXTRACTION
+#Implement factor analysis without yet rotating or specifying the method and number of factors
+fa_initial = FactorAnalyzer(method='ml', rotation=None)                 
+fa_initial.fit(data_scaled)                                               
+eigenvalues, _ = fa_initial.get_eigenvalues()
+
+
+#PERFORM PARALLEL ANALYSIS TO DETERMINE NUMBER OF FACTORS TO USE 
+#Define a function that generates random datasets with the same shape as our dataset, calculates its eigenvalues, and compares
+#its eigenvalues to the eigenvalues of our dataset.
+def parallel_analysis(data, n_iter=1000, percentile=95, random_state=42):
+    """Performs Parallel Analysis to determine number of factors
+    Parameters:
+    data : standardardized dataset
+    n_iter : number of simulated random datasets
+    percentile : percentile of simulated eigenvalues to compare against
+    random_state: random seed for reproducibility"""
+
+    rng = np.random.default_rng(random_state)                            
+    n_samples, n_variables = data.shape
+
+    #Eigenvalues from the observed correlation matrix
+    observed_corr = np.corrcoef(data, rowvar=False)
+    observed_eigenvalues = np.linalg.eigvalsh(observed_corr)[::-1]
+
+    #Eigenvalues from simulated random datasets
+    simulated_eigenvalues = np.zeros((n_iter, n_variables))
+
+    for i in range(n_iter):
+        random_data = rng.standard_normal((n_samples, n_variables))
+        random_corr = np.corrcoef(random_data, rowvar=False)
+        simulated_eigenvalues[i,:] = np.linalg.eigvalsh(random_corr)[::-1]
+
+    #95th percentile across simulations
+    random_eigenvalues = np.percentile(
+        simulated_eigenvalues,
+        percentile,
+        axis=0
+    )
+
+    #Count factors where observed eigenvalues > simulated eigenvalues
+    n_factors = np.sum(observed_eigenvalues > random_eigenvalues)
+
+    return observed_eigenvalues, random_eigenvalues, n_factors
+
+observed_eigs, random_eigs, recommended_factors = parallel_analysis(data_scaled)
+
+#Create a Scree Plot to visualize eigenvalues
+plt.figure(figsize=(8,5))
+sns.set_theme()
+plt.plot(range(1, data_scaled.shape[1]+1), observed_eigs, marker='o', label='Observed')
+plt.plot(range(1, data_scaled.shape[1]+1), random_eigs, marker='s', linestyle= '--', label='Parallel Analysis (95%)')
+plt.title('Parallel Analysis Scree Plot')
+plt.xlabel('Factor')
+plt.ylabel('Eigenvalue')
+plt.legend()
+plt.grid(True)
+plt.show()
+
+print(f"\nParallel Analysis recommends {recommended_factors} factor(s).")
+factors = recommended_factors                                                        
+
+#factors =                      #If you want to override the recommended number of factors, put the number here and uncomment the line
+
+
+
+#----------------------Step 4: Run a Factor Analysis again, now with all the instructions specifying how to run it---------------------
+
+
+
+#FACTOR ROTATION
+#Determine rotation type based on number of factors       
+if factors == 1:                                                        #If using 1 factor, rotation isn't needed
+    rotation_type = None
+else:                                                                   #Otherwise, use the promax method of rotation (good for factors
+    rotation_type = 'promax'                                            #that possibly correlate).
+
+#Re-run factor analysis, now specifying the number of factors, rotation method, and factor analysis method
+fa = FactorAnalyzer(
+    n_factors=factors,    
+    method='ml',                                                        #'ml' stands for maximum likelihood, a factor analysis method
+    rotation=rotation_type)                                           
+fa.fit(data_scaled)
+
+#Print statements for better readability 
+print("-" * 80)                                                         #Create a dashed line to separate different runs of FA
+print(f"FACTOR ANALYSIS STATISTICS USING {factors} FACTOR(S)")
+print("\n")                                                             #Starts a new line, to separate text (used many times here!)
+
+#Examine factor loadings (coefficient that represents the relationship between variables and factors)
+variables = list(data_scaled.columns[:])                                #Create a list of the variable names 
+numbered_factors = [f"Factor {i+1}" for i in range(factors)]            #Run a for loop to dynamically number the factors
+loadings = fa.loadings_                                                 #Calculate factor loadings using code from the module and 
+loadings_data = pd.DataFrame(                                           #store them in a DataFrame
+    loadings,                                                       
+    index=variables,
+    columns=numbered_factors
+)                
+print("Initial Factor Loadings: \n", loadings_data.round(3))              
+print("\n")                                                             
+
+#Examine communalities (proportion of an observed variable's variance that is explained by the common factors)
+communalities = fa.get_communalities()                                  #Calculate communalities using code from the module and 
+communalities_data = pd.DataFrame(                                      #store them in a DataFrame
+    communalities,
+    index=variables,                           
+    columns=['Communalities']
+)
+print("Initial Variable Communalities: \n", communalities_data.round(3)) 
+print("\n")
+    
+#Examine uniquenesses (1-communality)
+uniquenesses = fa.get_uniquenesses()                                    #Calculate uniquenesses using code from the module and
+uniquenesses_data = pd.DataFrame(                                       #store them in a DataFrame 
+    uniquenesses,
+    index=variables,                            
+    columns=['Uniquenesses']
+)
+print("Initial Variable Uniquenesses: \n", uniquenesses_data.round(3))
+print("\n")
+
+#Examine the correlations among the factors, as long as there is more than one factor
+if factors != 1:
+    factor_corr = fa.phi_                                #Calculate factor correlations using code from the module and
+    phi = pd.DataFrame(                                  #store them in a DataFrame
+        factor_corr,
+        index=numbered_factors,
+        columns=numbered_factors
+    )
+    print("Initial Factor Correlations: \n", phi.round(3))
+    print("\n")
+
+    #Check factor correlations for low or high values
+    if (phi < 0.30).any().any():                         #If factors have a low enough correlation, this could suggest that "varimax",             
+        rotation_type = 'varimax'                        #a different rotation method, is better suited
+        print("Low factor correlations for one or more factors...change factor rotation type to varimax.")
+
+    elif ((phi > 0.7) & (phi < 1)).any().any():          #If factors have a high enough correlation, this could suggest that fewer
+        factors = recommended_factors - 1                #factors should be used.
+        print("High factor correlations for one or more factors...reduce number of factors by 1.")
+
+    else:                                                #Otherwise, factor correlations are moderate, so keep everything the same.
+        print("Factor correlations are moderate. Keep the rotation type and number of factors as is.")
+else:                                                    #If there is only one factor, there will be no factor correlations
+    pass
+print("-" * 80)                                          #Create a dashed line to separate different runs of FA
+
+
+
+#--------------------------Step 5: Run a Factor Analysis once more, now only with the most relevant variables--------------------------
+
+
+
+#REDUCE VARIABLES
+#Determine which variables to keep. Only keep variables with a high enough communality (threshold = 0.30) from the previous analysis
+min_comm = communalities_data['Communalities'].min()                       #Find the lowest communality value
+min_comm_var = communalities_data['Communalities'].idxmin()                #Find the variable that has the lowest communality value
+
+#Drop one variable at a time, starting with the lowest communality
+run_again = False                                                          #Initialize before entering if statement 
+if min_comm < 0.3:                                                         #If the lowest communality value is less than 0.3,
+    dropped_var = min_comm_var                                             #the variable with this communality should be dropped.
+    print(f"The communality of the variable {dropped_var} is low, so {dropped_var} will be dropped, " 
+          "and factor analysis will be run again.")
+    vars_to_keep = communalities_data.drop(dropped_var).index              
+    data_final = data_scaled[vars_to_keep]                                 #Trim dropped variable column from DataFrame
+    run_again = True                                                       #To be used in the next "if" statement
+
+    #Reduce number of factors, if needed
+    if factors == len(vars_to_keep):                                 #If the number of factors is equal to the new number of variables,
+        factors=len(vars_to_keep) - 1                                #reduce the number of factors by 1
+        print(f"Number of factors must be less than the number of variables...reduce the number of factors to {factors}.")
+        if factors == 1:                                             #Like before, if using 1 factor, rotation isn't needed 
+            rotation_type = None
+        else:                                                        #If using more than one factor, don't change rotation type
+            pass
+else:
+    print("All variables have high communalities. No variables will be dropped, and factor analysis will not be run again.")
+
+
+#FINAL FACTOR ANALYSIS
+#If a variable was dropped, run factor analyzer once more and examine factor loadings and communalities 
+if run_again == True:
+    numbered_factors = [f"Factor {i+1}" for i in range(factors)]            #Run a for loop to dynamically number the factors 
+    fa_final = FactorAnalyzer(n_factors=factors, method='ml', rotation=rotation_type)
+    fa_final.fit(data_final)
+
+    #Examine factor loadings, communalities, uniquenesses, and factor correlations (just like before)
+    final_loadings = pd.DataFrame(
+        fa_final.loadings_,
+        index=data_final.columns,
+        columns=numbered_factors
+    )
+    print("Final Factor Loadings (After Dropping a Variable): \n", final_loadings.round(3))
+    print("\n")
+
+    final_communalities = pd.DataFrame(
+        fa_final.get_communalities(),
+        index=data_final.columns,
+        columns=['Communalities']
+    )
+    print("Final Variable Communalities (After Dropping a Variable): \n", final_communalities.round(3)) 
+    print("\n")
+
+    final_uniquenesses = pd.DataFrame(
+        fa_final.get_uniquenesses(),
+        index=data_final.columns,
+        columns=['Uniquenesses']
+    )
+    print("Final Variable Uniquenesses (After Dropping a Variable): \n", final_uniquenesses.round(3)) 
+    print("\n")
+
+    if factors != 1:                                           #Can only look at factor correlations if there is more than one factor 
+        final_factorcorr = pd.DataFrame(
+            fa_final.phi_,
+            index=numbered_factors,
+            columns=numbered_factors
+        )
+        print("Final Factor Correlations (After Dropping a Variable): \n", final_factorcorr.round(3)) 
+    else:
+        pass
+
+
